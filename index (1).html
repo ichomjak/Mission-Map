@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My Map</title>
+
+  <!-- Leaflet map library (loaded from a CDN). -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <!-- Esri Leaflet adds support for the WorldClim ArcGIS raster image service. -->
+  <script src="https://unpkg.com/esri-leaflet@3.0.16/dist/esri-leaflet.js"></script>
+
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --ink: #18302d;
+      --green: #195c4b;
+      --paper: #f7f8f5;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      height: 100%;
+      margin: 0;
+    }
+
+    body {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      color: var(--ink);
+      background: var(--paper);
+    }
+
+    header {
+      z-index: 500;
+      display: flex;
+      align-items: center;
+      min-height: 58px;
+      padding: 0.75rem clamp(1rem, 4vw, 2.5rem);
+      color: #fff;
+      background: var(--green);
+      box-shadow: 0 2px 8px #163e342b;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+
+    main { min-height: 0; }
+
+    #map {
+      width: 100%;
+      height: 100%;
+      background: #e8eee9;
+    }
+
+    footer {
+      padding: 0.7rem clamp(1rem, 4vw, 2.5rem);
+      color: #43534f;
+      background: #fff;
+      border-top: 1px solid #d8e0dc;
+      font-size: 0.82rem;
+      line-height: 1.45;
+    }
+
+    footer a { color: #176b59; }
+
+    #temperature-readout {
+      position: absolute;
+      z-index: 700;
+      display: none;
+      max-width: 220px;
+      padding: 0.45rem 0.65rem;
+      color: #18302d;
+      background: #fff;
+      border: 1px solid #cdd8d2;
+      border-radius: 0.45rem;
+      box-shadow: 0 2px 9px #17352e35;
+      font-size: 0.82rem;
+      font-weight: 650;
+      pointer-events: none;
+      white-space: nowrap;
+    }
+
+    .temperature-legend {
+      padding: 0.6rem 0.7rem;
+      color: #18302d;
+      background: #fff;
+      border: 1px solid #cdd8d2;
+      border-radius: 0.45rem;
+      box-shadow: 0 1px 5px #17352e30;
+      font-size: 0.75rem;
+      line-height: 1.35;
+    }
+
+    .temperature-legend strong { display: block; margin-bottom: 0.35rem; }
+    .temperature-ramp {
+      width: 180px;
+      height: 12px;
+      border: 1px solid #ffffff;
+      background: linear-gradient(90deg,
+        #313695 0 11.1%, #4575b4 11.1% 22.2%, #74add1 22.2% 33.3%,
+        #abd9e9 33.3% 44.4%, #ffffbf 44.4% 55.5%, #fdae61 55.5% 66.6%,
+        #f46d43 66.6% 77.7%, #d73027 77.7% 88.8%, #a50026 88.8% 100%);
+    }
+    .legend-labels { display: flex; justify-content: space-between; margin-top: 0.2rem; }
+
+    .map-pin {
+      display: block;
+      filter: drop-shadow(0 1px 2px #14252088);
+    }
+
+    .leaflet-popup-content { line-height: 1.5; }
+    .leaflet-popup-content strong { color: var(--green); }
+  </style>
+</head>
+<body>
+  <header><h1>My Map</h1></header>
+  <main>
+    <div id="map" role="application" aria-label="Map of four Argentine provinces">
+      <div id="temperature-readout" aria-live="polite">Move over the map to read temperature</div>
+    </div>
+  </main>
+  <footer>
+    Raster data acquired from
+    <a href="https://www.worldclim.org/data/worldclim21.html" target="_blank" rel="noopener noreferrer">WorldClim 2.1</a>:
+    BIO1 annual mean temperature, 1970–2000 (30 arc-second resolution).
+    Basemap © OpenStreetMap contributors.
+  </footer>
+
+  <script>
+    // Initial view spans the requested localities across Mendoza, San Juan,
+    // San Luis, and Córdoba. The requested starting zoom is 8.
+    const map = L.map("map", { zoomControl: true }).setView([-33.0, -66.8], 8);
+
+    const osm = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
+    }).addTo(map);
+
+    // BIO1 values are stored in tenths of a degree Celsius. Remap the
+    // regional range into ordered color classes, then color each class.
+    const temperatureColors = [
+      [0, 49, 54, 149],   // below 5 °C
+      [1, 69, 117, 180],  // 5–8 °C
+      [2, 116, 173, 209], // 8–10 °C
+      [3, 171, 217, 233], // 10–12 °C
+      [4, 255, 255, 191], // 12–14 °C
+      [5, 253, 174, 97],  // 14–16 °C
+      [6, 244, 109, 67],  // 16–18 °C
+      [7, 215, 48, 39],   // 18–20 °C
+      [8, 165, 0, 38]     // above 20 °C
+    ];
+
+    const temperatureRenderingRule = {
+      rasterFunction: "Colormap",
+      rasterFunctionArguments: {
+        Colormap: temperatureColors,
+        Raster: {
+          rasterFunction: "Remap",
+          rasterFunctionArguments: {
+            InputRanges: [-300, 50, 50, 80, 80, 100, 100, 120, 120, 140, 140, 160, 160, 180, 180, 200, 200, 400],
+            OutputValues: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+            NoDataRanges: [],
+            AllowUnmatched: false
+          },
+          variableName: "Raster"
+        }
+      },
+      variableName: "Raster"
+    };
+
+    const temperature = L.esri.imageMapLayer({
+      // WorldClim v2.1 BIO1: annual mean temperature for 1970–2000.
+      url: "https://mbggisweb01.mobot.org/server/rest/services/ClimateData/WC21_30s_BIO01/ImageServer",
+      opacity: 0.68,
+      renderingRule: temperatureRenderingRule,
+      attribution: '<a href="https://www.worldclim.org/data/worldclim21.html">WorldClim 2.1</a>'
+    }).addTo(map);
+
+    const points = L.layerGroup([
+      { name: "Salto de las Rosas", province: "Mendoza", lat: -34.72696, lon: -68.23290 },
+      { name: "Villa Dolores", province: "Córdoba", lat: -31.94504, lon: -65.19025 },
+      { name: "Colonia Segovia", province: "Mendoza", lat: -32.84457, lon: -68.72640 },
+      { name: "Luján de Cuyo", province: "Mendoza", lat: -33.03917, lon: -68.87955 },
+      { name: "Caucete", province: "San Juan", lat: -31.65150, lon: -68.28216 },
+      { name: "Santa Lucía", province: "San Juan", lat: -31.53990, lon: -68.49500 }
+    ].map((place) => {
+      const marker = L.marker([place.lat, place.lon], {
+        title: place.name,
+        icon: L.divIcon({
+          className: "",
+          html: '<svg class="map-pin" width="30" height="42" viewBox="0 0 30 42" aria-hidden="true"><path d="M15 1C7.27 1 1 7.27 1 15c0 10.2 14 26 14 26s14-15.8 14-26C29 7.27 22.73 1 15 1Z" fill="#c84435" stroke="#fff" stroke-width="1.7"/><circle cx="15" cy="15" r="4.4" fill="#fff"/></svg>',
+          iconSize: [30, 42],
+          iconAnchor: [15, 41],
+          popupAnchor: [0, -38]
+        })
+      });
+
+      marker.bindTooltip(place.name, { direction: "top", offset: [0, -7] });
+      marker.bindPopup(
+        `<strong>${place.name}</strong><br>${place.province}, Argentina` +
+        `<br>Coordinates: ${place.lat.toFixed(5)}, ${place.lon.toFixed(5)}`
+      );
+      return marker;
+    })).addTo(map);
+
+    L.control.layers(
+      { "OpenStreetMap": osm },
+      {
+        "Six locations": points,
+        "Mean temperature raster": temperature
+      },
+      { collapsed: false }
+    ).addTo(map);
+
+    // Compact temperature scale matching the remapped raster colors.
+    const legend = L.control({ position: "bottomleft" });
+    legend.onAdd = function () {
+      const div = L.DomUtil.create("div", "temperature-legend");
+      div.innerHTML = '<strong>Mean temperature (°C)</strong><div class="temperature-ramp"></div><div class="legend-labels"><span>&lt;5</span><span>8</span><span>10</span><span>12</span><span>14</span><span>16</span><span>18</span><span>20</span><span>20+</span></div>';
+      return div;
+    };
+    legend.addTo(map);
+
+    // Use the service's identify operation to show the raw raster pixel
+    // value (stored in tenths of °C) beside the pointer.
+    const readout = document.getElementById("temperature-readout");
+    let hoverTimer;
+    let hoverRequest = 0;
+    let lastPointer = null;
+
+    function moveReadout(point) {
+      readout.style.left = `${Math.min(point.x + 14, map.getSize().x - 230)}px`;
+      readout.style.top = `${Math.min(point.y + 14, map.getSize().y - 42)}px`;
+    }
+
+    function isTemperatureVisible() {
+      return map.hasLayer(temperature);
+    }
+
+    map.on("mousemove", (event) => {
+      if (!isTemperatureVisible()) {
+        readout.style.display = "none";
+        return;
+      }
+
+      lastPointer = event.containerPoint;
+      moveReadout(lastPointer);
+      readout.style.display = "block";
+      readout.textContent = "Loading temperature…";
+      window.clearTimeout(hoverTimer);
+
+      const requestId = ++hoverRequest;
+      const location = event.latlng;
+      hoverTimer = window.setTimeout(() => {
+        L.esri.identifyImage({
+          url: "https://mbggisweb01.mobot.org/server/rest/services/ClimateData/WC21_30s_BIO01/ImageServer"
+        })
+          .at(location)
+          .returnCatalogItems(false)
+          .run((error, result) => {
+            if (requestId !== hoverRequest || !isTemperatureVisible()) return;
+            if (error || !result || !result.pixel || !result.pixel.properties) {
+              readout.textContent = "No temperature value here";
+              return;
+            }
+
+            const rawValue = Number(result.pixel.properties.value);
+            if (!Number.isFinite(rawValue)) {
+              readout.textContent = "No temperature value here";
+              return;
+            }
+
+            readout.textContent = `${(rawValue / 10).toFixed(1)} °C mean temperature`;
+            if (lastPointer) moveReadout(lastPointer);
+          });
+      }, 180);
+    });
+
+    map.on("mouseout", () => {
+      window.clearTimeout(hoverTimer);
+      hoverRequest++;
+      readout.style.display = "none";
+    });
+
+    map.on("overlayremove", (event) => {
+      if (event.layer === temperature) {
+        hoverRequest++;
+        readout.style.display = "none";
+      }
+    });
+
+    map.on("overlayadd", (event) => {
+      if (event.layer === temperature && lastPointer) {
+        readout.style.display = "block";
+        moveReadout(lastPointer);
+      }
+    });
+  </script>
+</body>
+</html>
